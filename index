@@ -1,0 +1,358 @@
+import { useState, useRef, useCallback, useEffect } from “react”;
+
+// ── Shape math ─────────────────────────────────────────────────────────────
+
+function inShape(id, cx, cy) {
+switch (id) {
+case “wrap”:   return true;
+case “heart”: {
+// Scale cx/cy to match the heart curve’s natural bounding box:
+// Heart spans x ≈ ±1.2, y ≈ -1.0 (point) to +1.25 (top of lobes).
+// Grid is 12 cols × 11 rows → aspect ratio 12/11 ≈ 1.09, ~= heart’s 1.07.
+// cx ∈ [-1,1] → x ∈ [-1.22, 1.22] covers the lobes.
+// cy ∈ [-1,1] flipped → y ∈ [-1.01, 1.27] covers point → lobes.
+const x = cx * 1.22;
+const y = -cy * 1.14 + 0.13;
+return Math.pow(x*x + y*y - 1, 3) - x*x * Math.pow(y, 3) <= 0.008;
+}
+case “circle”: return cx*cx + cy*cy <= 0.84;
+case “star”: {
+const r = Math.sqrt(cx*cx + cy*cy);
+if (r > 0.98) return false;
+const a = Math.atan2(cy, cx) - Math.PI / 2;
+const n = 5, sector = (2 * Math.PI) / n;
+const norm = ((a % sector) + sector) % sector;
+const t = Math.abs(norm - sector / 2) / (sector / 2);
+return r <= 0.37 + 0.59 * t;
+}
+case “diamond”: return Math.abs(cx * 1.05) + Math.abs(cy * 1.05) <= 0.92;
+case “flower”: {
+const r = Math.sqrt(cx*cx + cy*cy);
+if (r > 0.95) return false;
+const petals = 6;
+const a = Math.atan2(cy, cx);
+const petal = 0.45 + 0.5 * Math.abs(Math.cos(petals * a / 2));
+return r <= petal;
+}
+default: return true;
+}
+}
+
+// ── Pop sound (Web Audio API — works 100% offline) ─────────────────────────
+
+function playPop(ctx, pitch = 1) {
+try {
+const now = ctx.currentTime;
+const len = Math.floor(ctx.sampleRate * 0.07);
+const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+const d = buf.getChannelData(0);
+for (let i = 0; i < len; i++) {
+d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.012));
+}
+const src = ctx.createBufferSource();
+src.buffer = buf;
+src.playbackRate.value = pitch;
+
+```
+const filt = ctx.createBiquadFilter();
+filt.type = "bandpass";
+filt.frequency.value = 1400;
+filt.Q.value = 0.6;
+
+const gain = ctx.createGain();
+gain.gain.setValueAtTime(0.45, now);
+gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+
+src.connect(filt); filt.connect(gain); gain.connect(ctx.destination);
+src.start(now);
+```
+
+} catch (_) {}
+}
+
+// ── Shape configurations ───────────────────────────────────────────────────
+
+const SHAPES = [
+{ id: “wrap”,    label: “▦”,  name: “Wrap”,    cols: 10, rows: 15 },
+{ id: “heart”,   label: “♥”,  name: “Heart”,   cols: 12, rows: 11 },
+{ id: “circle”,  label: “●”,  name: “Circle”,  cols: 13, rows: 13 },
+{ id: “star”,    label: “★”,  name: “Star”,    cols: 13, rows: 13 },
+{ id: “diamond”, label: “◆”,  name: “Diamond”, cols: 11, rows: 13 },
+{ id: “flower”,  label: “✿”,  name: “Flower”,  cols: 13, rows: 13 },
+];
+
+// Per-bubble subtle tint variation (seeded by position)
+function bubbleHue(r, c) {
+return ((r * 7 + c * 13) % 30) - 15; // -15 to +15 degrees around base hue
+}
+
+// ── Main Component ─────────────────────────────────────────────────────────
+
+export default function BubblePopper() {
+const [shapeId, setShapeId]   = useState(“heart”);
+const [popped,  setPopped]    = useState(new Set());
+const [popping, setPopping]   = useState(new Set()); // mid-animation
+const [celebrate, setCelebrate] = useState(false);
+const audioRef  = useRef(null);
+const popCountRef = useRef(0);
+
+const shape = SHAPES.find(s => s.id === shapeId);
+const { cols, rows } = shape;
+
+// Build cell grid
+const cells = [];
+for (let r = 0; r < rows; r++) {
+for (let c = 0; c < cols; c++) {
+const cx = cols > 1 ? (c / (cols - 1)) * 2 - 1 : 0;
+const cy = rows > 1 ? (r / (rows - 1)) * 2 - 1 : 0;
+cells.push({ key: `${r}-${c}`, r, c, visible: inShape(shapeId, cx, cy) });
+}
+}
+
+const visible   = cells.filter(c => c.visible);
+const total     = visible.length;
+const poppedCnt = visible.filter(c => popped.has(c.key)).length;
+const pct       = total > 0 ? Math.round((poppedCnt / total) * 100) : 0;
+
+const getCtx = () => {
+if (!audioRef.current) {
+audioRef.current = new (window.AudioContext || window.webkitAudioContext)();
+}
+if (audioRef.current.state === “suspended”) audioRef.current.resume();
+return audioRef.current;
+};
+
+const handlePop = useCallback((key) => {
+if (popped.has(key) || popping.has(key)) return;
+
+```
+popCountRef.current++;
+const pitch = 0.8 + Math.random() * 0.5;
+playPop(getCtx(), pitch);
+
+// Haptic feedback — short crisp tap (works on Android & iOS with Safari 18+)
+if (navigator.vibrate) navigator.vibrate(12);
+
+setPopping(prev => new Set([...prev, key]));
+setTimeout(() => {
+  setPopped(prev => {
+    const next = new Set([...prev, key]);
+    if (next.size === total) {
+      setTimeout(() => setCelebrate(true), 200);
+    }
+    return next;
+  });
+  setPopping(prev => { const n = new Set(prev); n.delete(key); return n; });
+}, 140);
+```
+
+}, [popped, popping, total]);
+
+const reset = (newShape) => {
+const id = newShape || shapeId;
+setShapeId(id);
+setPopped(new Set());
+setPopping(new Set());
+setCelebrate(false);
+popCountRef.current = 0;
+};
+
+const popAll = () => {
+const unpop = visible.filter(c => !popped.has(c.key) && !popping.has(c.key));
+unpop.forEach((c, i) => {
+setTimeout(() => handlePop(c.key), i * 18);
+});
+};
+
+return (
+<div style={{
+minHeight: “100dvh”,
+background: “linear-gradient(160deg, #fef7e8 0%, #ede0c4 60%, #ddd0b0 100%)”,
+display: “flex”,
+flexDirection: “column”,
+alignItems: “center”,
+padding: “18px 12px 28px”,
+fontFamily: “‘Trebuchet MS’, ‘Segoe UI’, sans-serif”,
+userSelect: “none”,
+WebkitUserSelect: “none”,
+touchAction: “manipulation”,
+overflowX: “hidden”,
+}}>
+
+```
+  {/* ── Header ── */}
+  <div style={{ textAlign: "center", marginBottom: "14px" }}>
+    <h1 style={{
+      margin: 0, fontSize: "clamp(22px, 6vw, 32px)",
+      color: "#2e1a00", fontWeight: 900, letterSpacing: "-1px",
+      textShadow: "0 1px 0 rgba(255,255,255,0.6)",
+    }}>
+      🫧 Bubble Pop
+    </h1>
+    <div style={{
+      marginTop: "6px", display: "flex", alignItems: "center",
+      justifyContent: "center", gap: "10px",
+    }}>
+      <span style={{
+        fontSize: "15px", fontWeight: 700,
+        color: pct === 100 ? "#e05c00" : "#6b4020",
+      }}>
+        {poppedCnt} / {total}
+      </span>
+      {/* Progress bar */}
+      <div style={{
+        width: "100px", height: "8px", borderRadius: "4px",
+        background: "rgba(0,0,0,0.12)", overflow: "hidden",
+      }}>
+        <div style={{
+          height: "100%", borderRadius: "4px",
+          width: `${pct}%`,
+          background: pct === 100
+            ? "linear-gradient(90deg, #f09000, #ff4500)"
+            : "linear-gradient(90deg, #5bc8f5, #2a90d0)",
+          transition: "width 0.2s ease",
+        }} />
+      </div>
+      <span style={{ fontSize: "13px", color: "#8a6030", fontWeight: 600 }}>
+        {pct}%
+      </span>
+    </div>
+  </div>
+
+  {/* ── Shape selector ── */}
+  <div style={{
+    display: "flex", gap: "6px", marginBottom: "16px",
+    flexWrap: "wrap", justifyContent: "center",
+  }}>
+    {SHAPES.map(s => (
+      <button key={s.id} onPointerDown={() => reset(s.id)} style={{
+        padding: "5px 13px", borderRadius: "20px",
+        border: shapeId === s.id ? "2px solid #e05c00" : "2px solid #b8966a",
+        background: shapeId === s.id
+          ? "linear-gradient(135deg, #ff7a1a, #e04800)"
+          : "rgba(255,255,255,0.45)",
+        color: shapeId === s.id ? "#fff" : "#5a3510",
+        fontSize: "14px", cursor: "pointer", fontWeight: 700,
+        letterSpacing: "0.3px", transition: "all 0.18s",
+        boxShadow: shapeId === s.id
+          ? "0 2px 8px rgba(224,72,0,0.35)"
+          : "0 1px 3px rgba(0,0,0,0.1)",
+      }}>
+        {s.label} {s.name}
+      </button>
+    ))}
+  </div>
+
+  {/* ── Bubble Grid ── */}
+  <div style={{
+    display: "grid",
+    gridTemplateColumns: `repeat(${cols}, 1fr)`,
+    gap: "clamp(3px, 1vw, 6px)",
+    width: "100%",
+    maxWidth: `${cols * 50}px`,
+    padding: "4px",
+  }}>
+    {cells.map(cell => {
+      if (!cell.visible) {
+        return (
+          <div key={cell.key} style={{
+            aspectRatio: "1", borderRadius: "50%", visibility: "hidden",
+          }} />
+        );
+      }
+
+      const isPopped  = popped.has(cell.key);
+      const isPopping = popping.has(cell.key);
+      const hue = 198 + bubbleHue(cell.r, cell.c);
+
+      return (
+        <div
+          key={cell.key}
+          onPointerDown={() => handlePop(cell.key)}
+          style={{
+            aspectRatio: "1",
+            borderRadius: "50%",
+            cursor: isPopped ? "default" : "pointer",
+            willChange: "transform",
+            transition: "transform 0.13s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.13s ease, background 0.13s ease",
+            transform: isPopping
+              ? "scale(0.35)"
+              : isPopped
+              ? "scale(0.72)"
+              : "scale(1)",
+            background: isPopped
+              ? "radial-gradient(circle at 45% 40%, rgba(160,200,230,0.12) 0%, rgba(120,170,200,0.07) 100%)"
+              : isPopping
+              ? `radial-gradient(circle at 38% 30%, #fff 0%, hsl(${hue},90%,88%) 50%)`
+              : `radial-gradient(circle at 32% 26%, rgba(255,255,255,0.95) 0%, hsl(${hue},80%,80%) 38%, hsl(${hue},70%,62%) 100%)`,
+            boxShadow: isPopped
+              ? `inset 0 1px 4px rgba(0,0,0,0.18), inset 0 0 0 1px rgba(${hue > 210 ? "80,150,200" : "100,160,190"},0.2)`
+              : isPopping
+              ? "none"
+              : `0 3px 8px rgba(40,110,180,0.22), inset 0 -3px 6px rgba(30,100,170,0.25), inset 0 2px 4px rgba(255,255,255,0.85)`,
+            border: isPopped
+              ? "1px solid rgba(120,170,210,0.18)"
+              : `1px solid hsl(${hue},55%,72%)`,
+          }}
+        />
+      );
+    })}
+  </div>
+
+  {/* ── Celebrate banner ── */}
+  {celebrate && (
+    <div style={{
+      marginTop: "20px",
+      padding: "12px 28px",
+      background: "linear-gradient(135deg, #ff7a1a, #e04800)",
+      borderRadius: "24px",
+      color: "#fff",
+      fontWeight: 900,
+      fontSize: "18px",
+      letterSpacing: "0.5px",
+      boxShadow: "0 4px 20px rgba(224,72,0,0.45)",
+      animation: "popIn 0.4s cubic-bezier(0.34,1.56,0.64,1)",
+      textAlign: "center",
+    }}>
+      🎉 All {total} bubbles popped!
+    </div>
+  )}
+
+  {/* ── Buttons ── */}
+  <div style={{ display: "flex", gap: "12px", marginTop: "22px" }}>
+    <button onPointerDown={() => reset()} style={{
+      padding: "10px 24px", background: "#2e1a00",
+      color: "#fef0d0", border: "none", borderRadius: "24px",
+      fontSize: "14px", cursor: "pointer", fontWeight: 700,
+      letterSpacing: "0.4px",
+      boxShadow: "0 3px 10px rgba(0,0,0,0.25)",
+      transition: "transform 0.1s",
+    }}>
+      🔄 New Sheet
+    </button>
+    {poppedCnt < total && (
+      <button onPointerDown={popAll} style={{
+        padding: "10px 24px",
+        background: "linear-gradient(135deg, #5bc8f5, #1a88d0)",
+        color: "#fff", border: "none", borderRadius: "24px",
+        fontSize: "14px", cursor: "pointer", fontWeight: 700,
+        letterSpacing: "0.4px",
+        boxShadow: "0 3px 10px rgba(26,136,208,0.35)",
+      }}>
+        💥 Pop All!
+      </button>
+    )}
+  </div>
+
+  <style>{`
+    @keyframes popIn {
+      from { transform: scale(0.5); opacity: 0; }
+      to   { transform: scale(1);   opacity: 1; }
+    }
+    button:active { transform: scale(0.94) !important; }
+  `}</style>
+</div>
+```
+
+);
+}
